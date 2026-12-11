@@ -10,7 +10,7 @@ ENDPOINTS = [
     ("/api/status", "API Status"),
     ("/dataset/info", "Dataset Information"),
     ("/prediction/status", "Prediction"),
-    ("/model-comparison/status", "Model Comparison"),
+    ("/hybrid/status", "Hybrid Model"),
 ]
 
 
