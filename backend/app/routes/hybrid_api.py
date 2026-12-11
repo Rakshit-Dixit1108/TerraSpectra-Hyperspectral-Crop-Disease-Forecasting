@@ -5,7 +5,7 @@ import sys
 
 import numpy as np
 import torch
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
 from app.config import PROJECT_ROOT
 
@@ -54,7 +54,7 @@ def hybrid_status():
 
 
 @router.post("/predict")
-async def hybrid_predict(file: UploadFile = File(...)):
+async def hybrid_predict(file: UploadFile = File(...), include_mask: bool = Query(default=False),):
     if not MODEL_PATH.exists():
         raise HTTPException(status_code=503, detail="hybrid_mock.pt not found.")
     if not file.filename or not file.filename.lower().endswith(".npy"):
@@ -81,7 +81,7 @@ async def hybrid_predict(file: UploadFile = File(...)):
 
     mask = predict_cube(model, cube)
     stressed = int(mask.sum())
-    return {
+    response = {
         "success": True,
         "shape": list(cube.shape),
         "tile_size": TILE,
@@ -89,3 +89,6 @@ async def hybrid_predict(file: UploadFile = File(...)):
         "stressed_percent": round(100 * stressed / mask.size, 2),
         "note": "Model trained on mock data only.",
     }
+    if include_mask:
+        response["mask"] = mask.tolist()  # 0 = healthy, 1 = stressed
+    return response
