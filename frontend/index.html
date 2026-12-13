@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TerraSpectra Map</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #f6f7f4; color: #1d2b1f; }
+    h1 { margin: 0 0 4px; font-size: 24px; }
+    .sub { margin: 0 0 16px; color: #556; font-size: 14px; }
+    .layout { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+    canvas { border: 1px solid #bbb; background: #fff; image-rendering: pixelated; width: 580px; max-width: 100%; }
+    .panel { min-width: 280px; max-width: 420px; }
+    button { padding: 8px 12px; margin: 0 6px 6px 0; border: 1px solid #1d2b1f; background: #fff; border-radius: 6px; cursor: pointer; }
+    button.active { background: #1d2b1f; color: #fff; }
+    #info { margin: 10px 0; min-height: 40px; font-size: 14px; }
+    .stats { font-size: 15px; margin: 10px 0; }
+    table { border-collapse: collapse; font-size: 13px; width: 100%; }
+    td, th { border-bottom: 1px solid #ddd; padding: 3px 6px; text-align: left; }
+    .sw { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: middle; }
+    .note { font-size: 12px; color: #667; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h1>TerraSpectra: Indian Pines map</h1>
+  <p class="sub">Hybrid CNN + Transformer on a real hyperspectral scene (145 x 145 pixels, 16 crop classes)</p>
+
+  <div class="layout">
+    <div>
+      <div>
+        <button data-mode="truth" class="active">Ground truth</button>
+        <button data-mode="pred">Model prediction (test area)</button>
+        <button data-mode="result">Correct / wrong</button>
+      </div>
+      <canvas id="map"></canvas>
+      <div id="info">Move the mouse over the map.</div>
+    </div>
+
+    <div class="panel">
+      <div class="stats" id="stats"></div>
+      <table id="classTable"></table>
+      <p class="note">
+        Labels here are crop types, not disease. Grey = training area, which is not counted in accuracy.
+        Results come from one spatial split and one run.
+      </p>
+    </div>
+  </div>
+
+  <script src="indian_pines_map.js"></script>
+  <script>
+    const D = window.MAP_DATA;
+    const NAMES = ["Alfalfa", "Corn-notill", "Corn-mintill", "Corn", "Grass-pasture", "Grass-trees",
+      "Grass-pasture-mowed", "Hay-windrowed", "Oats", "Soybean-notill", "Soybean-mintill",
+      "Soybean-clean", "Wheat", "Woods", "Buildings-Grass-Trees-Drives", "Stone-Steel-Towers"];
+    const color = c => `hsl(${(c - 1) * 22}, 70%, 48%)`;
+    const AREA = ["Unlabelled", "Training area", "Test area: correct", "Test area: wrong"];
+    const STATUS_COLOR = ["#ffffff", "#d3d3d3", "#2e9e44", "#d62828"];
+
+    const canvas = document.getElementById("map");
+    canvas.width = D.width;
+    canvas.height = D.height;
+    const ctx = canvas.getContext("2d");
+    let mode = "truth";
+
+    function draw() {
+      for (let r = 0; r < D.height; r++) {
+        for (let c = 0; c < D.width; c++) {
+          const s = D.status[r][c];
+          let fill = "#ffffff";
+          if (mode === "truth") {
+            if (D.truth[r][c] > 0) fill = color(D.truth[r][c]);
+          } else if (mode === "pred") {
+            if (s >= 2) fill = color(D.pred[r][c]);
+            else if (s === 1) fill = "#eeeeee";
+          } else {
+            fill = STATUS_COLOR[s];
+          }
+          ctx.fillStyle = fill;
+          ctx.fillRect(c, r, 1, 1);
+        }
+      }
+    }
+
+    function showStats() {
+      let total = 0, right = 0;
+      const per = Array.from({ length: 17 }, () => [0, 0]);
+      for (let r = 0; r < D.height; r++) {
+        for (let c = 0; c < D.width; c++) {
+          const s = D.status[r][c];
+          if (s >= 2) {
+            total++;
+            per[D.truth[r][c]][0]++;
+            if (s === 2) { right++; per[D.truth[r][c]][1]++; }
+          }
+        }
+      }
+      document.getElementById("stats").innerHTML =
+        `Test pixels: <b>${total}</b><br>Correct: <b>${right}</b><br>Test accuracy: <b>${(100 * right / total).toFixed(1)}%</b>`;
+
+      let rows = "<tr><th>Class (in test area)</th><th>Pixels</th><th>Correct</th></tr>";
+      for (let k = 1; k <= 16; k++) {
+        if (per[k][0] === 0) continue;
+        const pct = (100 * per[k][1] / per[k][0]).toFixed(0);
+        rows += `<tr><td><span class="sw" style="background:${color(k)}"></span>${NAMES[k - 1]}</td>` +
+                `<td>${per[k][0]}</td><td>${pct}%</td></tr>`;
+      }
+      document.getElementById("classTable").innerHTML = rows;
+    }
+
+    canvas.addEventListener("mousemove", e => {
+      const rect = canvas.getBoundingClientRect();
+      const c = Math.floor((e.clientX - rect.left) / rect.width * D.width);
+      const r = Math.floor((e.clientY - rect.top) / rect.height * D.height);
+      if (r < 0 || c < 0 || r >= D.height || c >= D.width) return;
+      const t = D.truth[r][c];
+      const s = D.status[r][c];
+      let text = `Row ${r}, column ${c}<br>`;
+      if (t === 0) {
+        text += "Unlabelled pixel";
+      } else {
+        text += `True: <b>${NAMES[t - 1]}</b><br>`;
+        text += s >= 2 ? `Predicted: <b>${NAMES[D.pred[r][c] - 1]}</b> (${AREA[s]})` : AREA[s];
+      }
+      document.getElementById("info").innerHTML = text;
+    });
+
+    document.querySelectorAll("button").forEach(b => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll("button").forEach(x => x.classList.remove("active"));
+        b.classList.add("active");
+        mode = b.dataset.mode;
+        draw();
+      });
+    });
+
+    draw();
+    showStats();
+  </script>
+</body>
+</html>
