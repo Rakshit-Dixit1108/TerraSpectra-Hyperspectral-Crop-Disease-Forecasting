@@ -1,4 +1,8 @@
-"""Prediction route for the hybrid CNN+Transformer (mock-trained) model."""
+"""Prediction routes for the hybrid CNN+Transformer model.
+
+/hybrid/predict       uses the model trained on mock data (stressed / healthy)
+/hybrid/predict-real  uses the model trained on real Indian Pines data (16 crop classes)
+"""
 
 import io
 import sys
@@ -16,9 +20,17 @@ from hybrid import HybridCNNViT  # noqa: E402
 router = APIRouter(prefix="/hybrid", tags=["Hybrid model"])
 
 MODEL_PATH = PROJECT_ROOT / "models" / "hybrid_mock.pt"
+REAL_MODEL_PATH = PROJECT_ROOT / "models" / "hybrid_indian_pines.pt"
 N_BANDS = 10
+N_REAL_CLASSES = 16
 PATCH = 9
 TILE = 25
+CLASS_NAMES = [
+    "Alfalfa", "Corn-notill", "Corn-mintill", "Corn", "Grass-pasture",
+    "Grass-trees", "Grass-pasture-mowed", "Hay-windrowed", "Oats",
+    "Soybean-notill", "Soybean-mintill", "Soybean-clean", "Wheat", "Woods",
+    "Buildings-Grass-Trees-Drives", "Stone-Steel-Towers",
+]
 
 
 def predict_cube(model, cube):
@@ -44,19 +56,8 @@ def predict_cube(model, cube):
     return mask
 
 
-@router.get("/status")
-def hybrid_status():
-    return {
-        "model_available": MODEL_PATH.exists(),
-        "model_path": str(MODEL_PATH),
-        "expects": f".npy cube with shape (height, width, {N_BANDS})",
-    }
-
-
-@router.post("/predict")
-async def hybrid_predict(file: UploadFile = File(...), include_mask: bool = Query(default=False),):
-    if not MODEL_PATH.exists():
-        raise HTTPException(status_code=503, detail="hybrid_mock.pt not found.")
+async def read_cube(file):
+    """Read an uploaded .npy cube, check its shape and normalise each band."""
     if not file.filename or not file.filename.lower().endswith(".npy"):
         raise HTTPException(status_code=400, detail="Upload a .npy file.")
 
@@ -73,7 +74,29 @@ async def hybrid_predict(file: UploadFile = File(...), include_mask: bool = Quer
         )
 
     # Same per-band normalisation as in training
-    cube = (cube - cube.mean(axis=(0, 1))) / (cube.std(axis=(0, 1)) + 1e-8)
+    return (cube - cube.mean(axis=(0, 1))) / (cube.std(axis=(0, 1)) + 1e-8)
+
+
+@router.get("/status")
+def hybrid_status():
+    return {
+        "model_available": MODEL_PATH.exists(),
+        "model_path": str(MODEL_PATH),
+        "real_model_available": REAL_MODEL_PATH.exists(),
+        "real_model_path": str(REAL_MODEL_PATH),
+        "expects": f".npy cube with shape (height, width, {N_BANDS})",
+    }
+
+
+@router.post("/predict")
+async def hybrid_predict(
+    file: UploadFile = File(...),
+    include_mask: bool = Query(default=False),
+):
+    if not MODEL_PATH.exists():
+        raise HTTPException(status_code=503, detail="hybrid_mock.pt not found.")
+
+    cube = await read_cube(file)
 
     model = HybridCNNViT(n_bands=N_BANDS)
     model.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
@@ -91,4 +114,38 @@ async def hybrid_predict(file: UploadFile = File(...), include_mask: bool = Quer
     }
     if include_mask:
         response["mask"] = mask.tolist()  # 0 = healthy, 1 = stressed
+    return response
+
+
+@router.post("/predict-real")
+async def hybrid_predict_real(
+    file: UploadFile = File(...),
+    include_mask: bool = Query(default=False),
+):
+    """Predict the 16 crop classes with the model trained on real Indian Pines data."""
+    if not REAL_MODEL_PATH.exists():
+        raise HTTPException(status_code=503, detail="hybrid_indian_pines.pt not found.")
+
+    cube = await read_cube(file)
+
+    model = HybridCNNViT(n_bands=N_BANDS, n_classes=N_REAL_CLASSES)
+    model.load_state_dict(torch.load(REAL_MODEL_PATH, map_location="cpu"))
+    model.eval()
+
+    mask = predict_cube(model, cube)  # class index 0..15 for every pixel
+    classes, counts = np.unique(mask, return_counts=True)
+    distribution = {CLASS_NAMES[int(c)]: int(n) for c, n in zip(classes, counts)}
+
+    response = {
+        "success": True,
+        "shape": list(cube.shape),
+        "tile_size": TILE,
+        "predicted_class_pixels": distribution,
+        "note": (
+            "Model trained on the Indian Pines scene (crop types, not disease). "
+            "Expects the 10-band PCA cube of that scene."
+        ),
+    }
+    if include_mask:
+        response["mask"] = (mask + 1).tolist()  # 1..16, same numbering as the labels
     return response
